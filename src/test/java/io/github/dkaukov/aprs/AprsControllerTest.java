@@ -790,6 +790,36 @@ public class AprsControllerTest {
         assertEquals(5, f.packets.records.size());
     }
 
+    @Test public void expiredMessageAfterRestartFailsWithoutRetrying() {
+        Fixture f = fixture();
+        f.events.records.add(pendingEvent("VK3ABC", "7", 15_000L, 1)
+            .toBuilder().id(1).firstSeenMs(1_000L).build());
+
+        f.controller.tick(601_000L);
+
+        AprsEvent event = f.events.findById(1);
+        assertEquals(AprsEvent.DELIVERY_FAILED, event.getDeliveryState());
+        assertNull(event.getNextRetryAtMs());
+        assertEquals(1, event.getTransmitAttempts());
+        assertEquals(0, f.callbacks.retryCount);
+        assertTrue(f.packets.records.isEmpty());
+    }
+
+    @Test public void messageExpiresBeforeFutureRetryDeadline() {
+        Fixture f = fixture();
+        f.events.records.add(pendingEvent("VK3ABC", "7", 610_000L, 1)
+            .toBuilder().id(1).build());
+
+        f.controller.tick(599_999L);
+        assertEquals(AprsEvent.DELIVERY_PENDING, f.events.findById(1).getDeliveryState());
+        f.controller.tick(600_000L);
+
+        AprsEvent event = f.events.findById(1);
+        assertEquals(AprsEvent.DELIVERY_FAILED, event.getDeliveryState());
+        assertNull(event.getNextRetryAtMs());
+        assertEquals(0, f.callbacks.retryCount);
+    }
+
     @Test public void failedRfRetryAddsNoPacketOrAttempt() {
         Fixture f = fixture();
         f.callbacks.retrySucceeds = false;
