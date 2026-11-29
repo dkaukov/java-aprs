@@ -155,7 +155,8 @@ controller.tick(System.currentTimeMillis());
 `tick()` sends controller-scheduled ACKs one second after a numbered local RF message arrives,
 drives reliable-message retries and final failure handling, and runs optional controller-managed
 beacon cadence. Reliable messages retry after 15, 30, 60, 120, and
-240 seconds, followed by a 30-second final ACK grace period. Applications may instead
+240 seconds, followed by a 30-second final ACK grace period. Pending messages expire 10 minutes
+after their first submission, so an overdue retry is not sent after that point. Applications may instead
 schedule position beacons themselves and call `submitPositionBeacon(beacon)`. It builds the
 packet from `BeaconData`, submits it through `submitRf`, and records accepted submissions. Its
 boolean result means the local transport accepted the beacon, not that it was transmitted on air.

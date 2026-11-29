@@ -67,6 +67,7 @@ import java.util.stream.Collectors;
 public final class AprsController {
     private static final Logger LOG = Logger.getLogger(AprsController.class.getName());
     private static final long[] RETRY_DELAYS_MS = {15_000L, 30_000L, 60_000L, 120_000L, 240_000L};
+    private static final long MESSAGE_EXPIRATION_MS = 600_000L;
     private static final long FINAL_ACK_GRACE_MS = 30_000L;
     private static final long ACKNOWLEDGEMENT_DELAY_MS = 1_000L;
     private static final long MESSAGE_IDENTIFIER_SPACE = 60_466_176L; // 36^5
@@ -667,7 +668,8 @@ public final class AprsController {
 
     private void retryOrFail(AprsEvent event, long now) {
         AprsPacket retryPacket = null;
-        if (event.getTransmitAttempts() >= RETRY_DELAYS_MS.length + 1) {
+        if (now >= event.getFirstSeenMs() + MESSAGE_EXPIRATION_MS
+            || event.getTransmitAttempts() >= RETRY_DELAYS_MS.length + 1) {
             event = event.toBuilder().deliveryState(AprsEvent.DELIVERY_FAILED)
                 .nextRetryAtMs(null).build();
         } else {
