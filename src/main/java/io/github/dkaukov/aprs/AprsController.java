@@ -627,7 +627,9 @@ public final class AprsController {
         loadPendingReliableEvents();
         submitDueAcknowledgements(now);
         for (AprsEvent event : new ArrayList<>(pendingReliableEvents.values())) {
-            if (event.getNextRetryAtMs() != null && event.getNextRetryAtMs() <= now) {
+            if (event.getNextRetryAtMs() != null
+                && (event.getNextRetryAtMs() <= now
+                    || now >= event.getFirstSeenMs() + MESSAGE_EXPIRATION_MS)) {
                 retryOrFail(event, now);
             }
         }
