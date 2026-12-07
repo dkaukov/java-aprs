@@ -165,7 +165,10 @@ Use `recordPositionBeacon(...)` only when the application has already submitted 
 To change direct-message retries, pass an immutable policy when constructing the controller:
 
 ```java
-RetryPolicy policy = new RetryPolicy(3, 30_000L, 600_000L);
+RetryPolicy policy = RetryPolicy.builder()
+    .maxRetries(3)
+    .initialRetryDelayMs(30_000L)
+    .build();
 AprsController controller = AprsController.withRetryPolicy(repository, callbacks, policy);
 ```
 

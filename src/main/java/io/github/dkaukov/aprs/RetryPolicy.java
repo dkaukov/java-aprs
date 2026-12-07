@@ -12,10 +12,14 @@
 
 package io.github.dkaukov.aprs;
 
+import lombok.Builder;
+import lombok.Value;
+
 /** Immutable retry settings for outgoing direct messages. */
+@Value
 public final class RetryPolicy {
     /** The controller's original policy: five retries, starting after 15 seconds, for 10 minutes. */
-    public static final RetryPolicy DEFAULT = new RetryPolicy(5, 15_000L, 600_000L);
+    public static final RetryPolicy DEFAULT = RetryPolicy.builder().build();
 
     private final int maxRetries;
     private final long initialRetryDelayMs;
@@ -27,6 +31,7 @@ public final class RetryPolicy {
      * @param messageTimeoutMs absolute lifetime from the initial send, including offline time
      * @throws IllegalArgumentException if the count is negative or either duration is not positive
      */
+    @Builder(toBuilder = true)
     public RetryPolicy(int maxRetries, long initialRetryDelayMs, long messageTimeoutMs) {
         if (maxRetries < 0 || initialRetryDelayMs <= 0 || messageTimeoutMs <= 0) {
             throw new IllegalArgumentException("Invalid retry policy");
@@ -36,16 +41,10 @@ public final class RetryPolicy {
         this.messageTimeoutMs = messageTimeoutMs;
     }
 
-    public int getMaxRetries() {
-        return maxRetries;
-    }
-
-    public long getInitialRetryDelayMs() {
-        return initialRetryDelayMs;
-    }
-
-    public long getMessageTimeoutMs() {
-        return messageTimeoutMs;
+    public static class RetryPolicyBuilder {
+        private int maxRetries = 5;
+        private long initialRetryDelayMs = 15_000L;
+        private long messageTimeoutMs = 600_000L;
     }
 
     long delayAfterAttempt(int transmitAttempts) {

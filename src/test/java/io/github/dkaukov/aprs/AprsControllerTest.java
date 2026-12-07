@@ -844,6 +844,19 @@ public class AprsControllerTest {
         Assert.assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(-1, 1L, 1L));
         Assert.assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(1, 0L, 1L));
         Assert.assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(1, 1L, 0L));
+        Assert.assertThrows(IllegalArgumentException.class,
+            () -> RetryPolicy.builder().messageTimeoutMs(0L).build());
+    }
+
+    @Test public void retryPolicyBuilderUsesDefaultsAndCopiesValues() {
+        RetryPolicy defaults = RetryPolicy.builder().build();
+        assertEquals(RetryPolicy.DEFAULT, defaults);
+
+        RetryPolicy custom = defaults.toBuilder().maxRetries(2).initialRetryDelayMs(2_000L).build();
+        assertEquals(2, custom.getMaxRetries());
+        assertEquals(2_000L, custom.getInitialRetryDelayMs());
+        assertEquals(600_000L, custom.getMessageTimeoutMs());
+        assertEquals(5, defaults.getMaxRetries());
     }
 
     @Test public void expiredMessageAfterRestartFailsWithoutRetrying() {
