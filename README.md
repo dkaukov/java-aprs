@@ -162,6 +162,23 @@ packet from `BeaconData`, submits it through `submitRf`, and records accepted su
 boolean result means the local transport accepted the beacon, not that it was transmitted on air.
 Use `recordPositionBeacon(...)` only when the application has already submitted its own packet.
 
+To change direct-message retries, pass an immutable policy when constructing the controller:
+
+```java
+RetryPolicy policy = RetryPolicy.builder()
+    .maxRetries(3)
+    .initialRetryDelayMs(30_000L)
+    .build();
+AprsController controller = AprsController.withRetryPolicy(repository, callbacks, policy);
+```
+
+The arguments are maximum retries after the initial send, initial retry delay in milliseconds,
+and absolute message lifetime in milliseconds. Retry delays double after accepted transmissions.
+With zero retries, the controller waits only for the final 30-second ACK grace period. The timeout
+can end the sequence before all configured retries run. The default is
+`RetryPolicy.DEFAULT` (5 retries, 15 seconds, 10 minutes). Stored retry deadlines remain in effect
+after a restart, so use the same policy when resuming pending messages.
+
 For a messaging-capable compressed position beacon, configure the content explicitly:
 
 ```java
