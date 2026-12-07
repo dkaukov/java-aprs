@@ -66,8 +66,6 @@ import java.util.stream.Collectors;
  */
 public final class AprsController {
     private static final Logger LOG = Logger.getLogger(AprsController.class.getName());
-    private static final long[] RETRY_DELAYS_MS = {15_000L, 30_000L, 60_000L, 120_000L, 240_000L};
-    private static final long MESSAGE_EXPIRATION_MS = 600_000L;
     private static final long FINAL_ACK_GRACE_MS = 30_000L;
     private static final long ACKNOWLEDGEMENT_DELAY_MS = 1_000L;
     private static final long MESSAGE_IDENTIFIER_SPACE = 60_466_176L; // 36^5
@@ -232,6 +230,7 @@ public final class AprsController {
     private final AprsRepository repository;
     private final Callbacks callbacks;
     private final Clock clock;
+    private final RetryPolicy retryPolicy;
     private String callsign = "";
     private String txDestination = "";
     private List<Digipeater> txPath = Collections.emptyList();
@@ -315,7 +314,13 @@ public final class AprsController {
      * @throws NullPointerException if either argument is {@code null}
      */
     public AprsController(AprsRepository repository, Callbacks callbacks) {
-        this(repository, callbacks, Clock.systemUTC());
+        this(repository, callbacks, Clock.systemUTC(), RetryPolicy.DEFAULT);
+    }
+
+    /** Creates a controller with application-selected direct-message retry settings. */
+    public static AprsController withRetryPolicy(AprsRepository repository, Callbacks callbacks,
+                                                 RetryPolicy retryPolicy) {
+        return new AprsController(repository, callbacks, Clock.systemUTC(), retryPolicy);
     }
 
     /**
@@ -331,9 +336,19 @@ public final class AprsController {
      * @throws NullPointerException if any argument is {@code null}
      */
     public AprsController(AprsRepository repository, Callbacks callbacks, Clock clock) {
+        this(repository, callbacks, clock, RetryPolicy.DEFAULT);
+    }
+
+    /**
+     * Creates a controller with an application-supplied clock and retry policy.
+     * Pending retry deadlines already stored in the repository remain in effect after restart.
+     */
+    public AprsController(AprsRepository repository, Callbacks callbacks, Clock clock,
+                          RetryPolicy retryPolicy) {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.callbacks = Objects.requireNonNull(callbacks, "callbacks");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
         nextMessageIdentifier = clock.millis();
     }
 
@@ -629,7 +644,7 @@ public final class AprsController {
         for (AprsEvent event : new ArrayList<>(pendingReliableEvents.values())) {
             if (event.getNextRetryAtMs() != null
                 && (event.getNextRetryAtMs() <= now
-                    || now >= event.getFirstSeenMs() + MESSAGE_EXPIRATION_MS)) {
+                    || now >= retryDeadline(event.getFirstSeenMs(), retryPolicy.getMessageTimeoutMs()))) {
                 retryOrFail(event, now);
             }
         }
@@ -670,8 +685,8 @@ public final class AprsController {
 
     private void retryOrFail(AprsEvent event, long now) {
         AprsPacket retryPacket = null;
-        if (now >= event.getFirstSeenMs() + MESSAGE_EXPIRATION_MS
-            || event.getTransmitAttempts() >= RETRY_DELAYS_MS.length + 1) {
+        if (now >= retryDeadline(event.getFirstSeenMs(), retryPolicy.getMessageTimeoutMs())
+            || event.getTransmitAttempts() - 1 >= retryPolicy.getMaxRetries()) {
             event = event.toBuilder().deliveryState(AprsEvent.DELIVERY_FAILED)
                 .nextRetryAtMs(null).build();
         } else {
@@ -687,7 +702,8 @@ public final class AprsController {
                     event = submission != null && !submission.isRetryAllowed()
                         ? event.toBuilder().deliveryState(AprsEvent.DELIVERY_FAILED)
                             .nextRetryAtMs(null).build()
-                        : event.toBuilder().nextRetryAtMs(now + RETRY_DELAYS_MS[0]).build();
+                        : event.toBuilder().nextRetryAtMs(retryDeadline(now,
+                            retryPolicy.getInitialRetryDelayMs())).build();
                 } else {
                     AprsPacket packet = physicalPacket(transmission.packet, AprsSource.TX_RF,
                         transmission.frequencyHz, transmission.rawAx25);
@@ -697,8 +713,9 @@ public final class AprsController {
                     event = event.toBuilder().packetCount(event.getPacketCount() + 1)
                         .lastSeenMs(Math.max(event.getLastSeenMs(), packet.getTimestampMs()))
                         .transmitAttempts(attempts)
-                        .nextRetryAtMs(attempts >= RETRY_DELAYS_MS.length + 1
-                            ? now + FINAL_ACK_GRACE_MS : now + RETRY_DELAYS_MS[attempts - 1]).build();
+                        .nextRetryAtMs(retryDeadline(now,
+                            attempts - 1 >= retryPolicy.getMaxRetries()
+                                ? FINAL_ACK_GRACE_MS : retryPolicy.delayAfterAttempt(attempts))).build();
                 }
             }
         }
@@ -766,7 +783,8 @@ public final class AprsController {
             event.messageIdentifier(messageIdentifier);
             event.deliveryState(AprsEvent.DELIVERY_PENDING);
             event.transmitAttempts(1);
-            event.nextRetryAtMs(now + RETRY_DELAYS_MS[0]);
+            event.nextRetryAtMs(retryDeadline(now, retryPolicy.getMaxRetries() == 0
+                ? FINAL_ACK_GRACE_MS : retryPolicy.getInitialRetryDelayMs()));
         }
         return persistOutgoingEvent(event.build(), packet, frequencyHz, rawAx25);
     }
@@ -1079,6 +1097,10 @@ public final class AprsController {
         } else {
             pendingReliableEvents.remove(event.getId());
         }
+    }
+
+    private static long retryDeadline(long startMs, long delayMs) {
+        return startMs > Long.MAX_VALUE - delayMs ? Long.MAX_VALUE : startMs + delayMs;
     }
 
     private AprsPacket physicalPacket(APRSPacket frame, String source, Long frequencyHz, byte[] rawAx25) {

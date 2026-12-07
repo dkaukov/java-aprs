@@ -790,6 +790,62 @@ public class AprsControllerTest {
         assertEquals(5, f.packets.records.size());
     }
 
+    @Test public void customRetryPolicyControlsDelayAndAttemptLimit() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC),
+            new RetryPolicy(2, 2_000L, 60_000L));
+        APRSPacket frame = outgoingMessage("VK3ME", "VK3ABC", "hello", "7");
+        f.controller.recordOutgoingMessage("VK3ME", "VK3ABC", "hello", "7",
+            144_390_000L, frame, frame.toAX25Frame());
+        AprsEvent event = f.events.records.get(0);
+        assertRetry(event, 1, 3_000L);
+
+        f.controller.tick(2_999L);
+        assertEquals(0, f.callbacks.retryCount);
+        f.controller.tick(3_000L);
+        assertRetry(f.events.findById(event.getId()), 2, 7_000L);
+        f.controller.tick(7_000L);
+        assertRetry(f.events.findById(event.getId()), 3, 37_000L);
+        f.controller.tick(37_000L);
+
+        assertEquals(AprsEvent.DELIVERY_FAILED, f.events.findById(event.getId()).getDeliveryState());
+        assertEquals(2, f.callbacks.retryCount);
+    }
+
+    @Test public void zeroRetriesStillWaitsForFinalAcknowledgement() {
+        Fixture f = fixture();
+        AprsController controller = AprsController.withRetryPolicy(f.repository, f.callbacks,
+            new RetryPolicy(0, 2_000L, 60_000L));
+        APRSPacket frame = outgoingMessage("VK3ME", "VK3ABC", "hello", "7");
+        controller.recordOutgoingMessage("VK3ME", "VK3ABC", "hello", "7",
+            144_390_000L, frame, frame.toAX25Frame());
+        AprsEvent event = f.events.records.get(0);
+        assertRetry(event, 1, event.getFirstSeenMs() + 30_000L);
+
+        controller.tick(event.getNextRetryAtMs());
+
+        assertEquals(AprsEvent.DELIVERY_FAILED, f.events.findById(event.getId()).getDeliveryState());
+        assertEquals(0, f.callbacks.retryCount);
+    }
+
+    @Test public void customTimeoutExpiresBeforeFutureRetryDeadline() {
+        Fixture f = fixture(Clock.systemUTC(), new RetryPolicy(5, 15_000L, 10_000L));
+        f.events.records.add(pendingEvent("VK3ABC", "7", 30_000L, 1)
+            .toBuilder().id(1).firstSeenMs(1_000L).build());
+
+        f.controller.tick(10_999L);
+        assertEquals(AprsEvent.DELIVERY_PENDING, f.events.findById(1).getDeliveryState());
+        f.controller.tick(11_000L);
+
+        assertEquals(AprsEvent.DELIVERY_FAILED, f.events.findById(1).getDeliveryState());
+        assertEquals(0, f.callbacks.retryCount);
+    }
+
+    @Test public void retryPolicyRejectsNonpositiveDurationsAndNegativeCount() {
+        Assert.assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(-1, 1L, 1L));
+        Assert.assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(1, 0L, 1L));
+        Assert.assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(1, 1L, 0L));
+    }
+
     @Test public void expiredMessageAfterRestartFailsWithoutRetrying() {
         Fixture f = fixture();
         f.events.records.add(pendingEvent("VK3ABC", "7", 15_000L, 1)
@@ -1338,12 +1394,16 @@ public class AprsControllerTest {
     }
 
     private Fixture fixture(Clock clock) {
+        return fixture(clock, RetryPolicy.DEFAULT);
+    }
+
+    private Fixture fixture(Clock clock, RetryPolicy retryPolicy) {
         FakePacketRepository packets = new FakePacketRepository();
         FakeEventRepository events = new FakeEventRepository();
         FakeRepository repository = new FakeRepository(packets, events);
         FakeCallbacks callbacks = new FakeCallbacks();
         callbacks.repository = repository;
-        AprsController controller = new AprsController(repository, callbacks, clock);
+        AprsController controller = new AprsController(repository, callbacks, clock, retryPolicy);
         controller.setCallsign(callbacks.callsign);
         controller.setTxDestination("APRS");
         return new Fixture(repository, packets, events, callbacks, controller);
