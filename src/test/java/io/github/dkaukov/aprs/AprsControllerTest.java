@@ -595,6 +595,120 @@ public class AprsControllerTest {
         assertEquals(Long.valueOf(144_390_000L), f.callbacks.lastRequestedFrequencyHz);
     }
 
+    @Test public void failPendingMessageStopsRetriesAndKeepsLateAcknowledgementUnassociated() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC));
+        assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
+        AprsEvent original = f.events.records.get(0);
+        f.controller.tick(1_000L);
+
+        assertTrue(f.controller.failPendingMessage(original.getId()));
+        assertFalse(f.controller.failPendingMessage(original.getId()));
+        assertFalse(f.controller.failPendingMessage(999L));
+        AprsEvent failed = f.events.findById(original.getId());
+        assertEquals(AprsEvent.DELIVERY_FAILED, failed.getDeliveryState());
+        assertNull(failed.getNextRetryAtMs());
+        assertEquals(1, failed.getTransmitAttempts());
+        f.controller.tick(16_000L);
+        f.controller.handle(deliveryResponse("VK3ABC", "ack" + original.getMessageIdentifier()));
+        assertEquals(AprsEvent.DELIVERY_FAILED,
+            f.events.findById(original.getId()).getDeliveryState());
+        assertEquals(1, f.callbacks.retryCount);
+        assertEquals(1, f.events.records.size());
+        assertNull(f.packets.records.get(1).getEventId());
+    }
+
+    @Test public void manuallyFailedMessageCanBeResentWithSameIdentifiers() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC));
+        assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
+        AprsEvent original = f.events.records.get(0);
+
+        assertTrue(f.controller.failPendingMessage(original.getId()));
+        assertTrue(f.controller.resendFailedMessage(original.getId()));
+
+        AprsEvent resent = f.events.findById(original.getId());
+        assertEquals(AprsEvent.DELIVERY_PENDING, resent.getDeliveryState());
+        assertEquals(original.getMessageIdentifier(), resent.getMessageIdentifier());
+        assertEquals(1, f.events.records.size());
+        assertEquals(2, f.packets.records.size());
+    }
+
+    @Test public void lateAcknowledgementAfterRetryTimeoutDoesNotChangeFailedMessage() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC));
+        assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
+        AprsEvent original = f.events.records.get(0);
+        f.controller.tick(601_000L);
+
+        f.controller.handle(deliveryResponse("VK3ABC", "ack" + original.getMessageIdentifier()));
+
+        assertEquals(AprsEvent.DELIVERY_FAILED,
+            f.events.findById(original.getId()).getDeliveryState());
+    }
+
+    @Test public void resendFailedMessageRetainsIdentifiersAndStartsFreshRetryWindow() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC));
+        assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
+        AprsEvent original = f.events.records.get(0);
+        byte[] originalFrame = f.packets.records.get(0).getRawAx25();
+        f.controller.tick(601_000L);
+        assertEquals(AprsEvent.DELIVERY_FAILED,
+            f.events.findById(original.getId()).getDeliveryState());
+        assertFalse(f.controller.failPendingMessage(original.getId()));
+
+        AprsController resumed = new AprsController(f.repository, f.callbacks,
+            Clock.fixed(Instant.ofEpochMilli(700_000L), ZoneOffset.UTC));
+        resumed.setCallsign("VK3ME");
+        assertTrue(resumed.resendFailedMessage(original.getId()));
+
+        AprsEvent event = f.events.findById(original.getId());
+        assertEquals(1, f.events.records.size());
+        assertEquals(original.getId(), event.getId());
+        assertEquals(original.getMessageIdentifier(), event.getMessageIdentifier());
+        assertEquals(700_000L, event.getFirstSeenMs());
+        assertEquals(AprsEvent.DELIVERY_PENDING, event.getDeliveryState());
+        assertRetry(event, 1, 715_000L);
+        assertEquals(2, event.getPacketCount());
+        assertArrayEquals(originalFrame, f.packets.records.get(1).getRawAx25());
+        assertEquals(Long.valueOf(original.getId()), f.packets.records.get(1).getEventId());
+        assertEquals(AprsController.RfTransmissionPurpose.MANUAL_MESSAGE_RESEND,
+            f.callbacks.lastTransmissionPurpose);
+
+        resumed.tick(715_000L);
+        assertRetry(f.events.findById(original.getId()), 2, 745_000L);
+        resumed.handle(deliveryResponse("VK3ABC", "ack" + original.getMessageIdentifier()));
+        assertEquals(AprsEvent.DELIVERY_DELIVERED,
+            f.events.findById(original.getId()).getDeliveryState());
+        assertFalse(resumed.resendFailedMessage(original.getId()));
+    }
+
+    @Test public void refusedResendLeavesFailedMessageUnchanged() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC));
+        assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
+        AprsEvent original = f.events.records.get(0);
+        f.controller.tick(601_000L);
+        AprsEvent failed = f.events.findById(original.getId());
+        f.callbacks.retrySucceeds = false;
+
+        assertFalse(f.controller.resendFailedMessage(original.getId()));
+        assertEquals(failed, f.events.findById(original.getId()));
+        assertEquals(1, f.packets.records.size());
+    }
+
+    @Test public void resendRejectsIdentifierAlreadyUsedByPendingMessage() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC));
+        assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
+        AprsEvent original = f.events.records.get(0);
+        f.controller.tick(601_000L);
+        APRSPacket other = outgoingMessage("VK3ME", "VK3ABC", "other",
+            original.getMessageIdentifier());
+        f.controller.recordOutgoingMessage("VK3ME", "VK3ABC", "other",
+            original.getMessageIdentifier(), 144_390_000L, other, other.toAX25Frame());
+
+        assertFalse(f.controller.resendFailedMessage(original.getId()));
+        assertEquals(AprsEvent.DELIVERY_FAILED,
+            f.events.findById(original.getId()).getDeliveryState());
+        assertEquals(2, f.packets.records.size());
+    }
+
     @Test public void postMessageClassifiesBulletinAsBroadcast() {
         Fixture f = fixture();
 

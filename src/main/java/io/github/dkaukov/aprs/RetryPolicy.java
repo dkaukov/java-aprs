@@ -28,7 +28,8 @@ public final class RetryPolicy {
     /**
      * @param maxRetries accepted retransmissions after the initial send; zero disables retries
      * @param initialRetryDelayMs delay before the first retry; later delays double
-     * @param messageTimeoutMs absolute lifetime from the initial send, including offline time
+     * @param messageTimeoutMs absolute lifetime from the latest initial send or manual re-send,
+     *                         including offline time
      * @throws IllegalArgumentException if the count is negative or either duration is not positive
      */
     @Builder(toBuilder = true)

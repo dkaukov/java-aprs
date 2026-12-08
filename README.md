@@ -179,6 +179,25 @@ can end the sequence before all configured retries run. The default is
 `RetryPolicy.DEFAULT` (5 retries, 15 seconds, 10 minutes). Stored retry deadlines remain in effect
 after a restart, so use the same policy when resuming pending messages.
 
+To stop a particular pending direct message or re-send one already marked failed, use its
+persistent event ID:
+
+```java
+controller.failPendingMessage(eventId);
+controller.resendFailedMessage(eventId);
+```
+
+Both methods return `true` only when they changed the event. Failing immediately clears the
+retry schedule and sets `DELIVERY_FAILED`; it cannot recall an RF frame already accepted by
+the transport. An ACK received after failure does not change that event. Re-send
+submits the original stored RF frame with `MANUAL_MESSAGE_RESEND`. On
+transport acceptance, it keeps the same event ID and APRS message identifier, returns the event
+to `DELIVERY_PENDING`, and starts a fresh retry budget and timeout. A refused submission leaves
+the failed event unchanged. Re-send is refused when another pending message to the same station
+uses that APRS identifier. Re-send resets `firstSeenMs` to start the new timeout, so the event
+appears at the re-send time in history. A delayed ACK from an earlier transmission of the same
+message may resolve the re-sent event.
+
 For a messaging-capable compressed position beacon, configure the content explicitly:
 
 ```java
