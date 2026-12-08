@@ -56,7 +56,7 @@ public final class AprsEvent {
 
     /** One of the {@code *_TYPE} constants that describes this occurrence. */
     private final int type;
-    /** Stable event time used for history filtering, ordering, and display. */
+    /** Event time used for history filtering, ordering, and display; reset on a manual re-send. */
     private final long firstSeenMs;
     /** Latest associated packet time, used only for aggregation and duplicate detection. */
     private final long lastSeenMs;

@@ -150,6 +150,8 @@ public final class AprsController {
         ACKNOWLEDGEMENT(false),
         /** A retransmission of an outgoing reliable APRS message. */
         RELIABLE_MESSAGE_RETRY(true),
+        /** An application-requested retransmission of a failed outgoing message. */
+        MANUAL_MESSAGE_RESEND(true),
         /** A controller-generated position or positioned-weather beacon. */
         POSITION_BEACON(false),
         /** An initial outgoing reliable APRS message addressed to one station. */
@@ -829,6 +831,81 @@ public final class AprsController {
         if (igateEnabled) {
             submitLocalToAprsIs(transmission.packet, event.getId());
         }
+        return true;
+    }
+
+    /**
+     * Marks a pending outgoing direct message failed and stops its retries immediately.
+     * An RF frame already accepted by the transport cannot be recalled.
+     *
+     * @param eventId persistent outgoing event identifier
+     * @return whether a pending message was marked failed
+     */
+    public synchronized boolean failPendingMessage(long eventId) {
+        AprsEvent event = repository.findById(eventId);
+        if (event == null || event.getType() != AprsEvent.MESSAGE_TYPE
+            || event.getDeliveryState() != AprsEvent.DELIVERY_PENDING
+            || event.getNextRetryAtMs() == null || event.getMessageIdentifier() == null) {
+            return false;
+        }
+        AprsEvent failed = event.toBuilder().deliveryState(AprsEvent.DELIVERY_FAILED)
+            .nextRetryAtMs(null).build();
+        repository.inTransaction(() -> {
+            repository.update(failed);
+            repository.onEventPersisted(failed);
+            return null;
+        });
+        updatePendingReliableEvent(failed);
+        return true;
+    }
+
+    /**
+     * Re-submits the original RF frame of a failed outgoing direct message with the same event
+     * and APRS message identifiers. An accepted submission starts a fresh retry window and
+     * attempt budget; a refused submission leaves the failed event unchanged.
+     *
+     * @param eventId persistent outgoing event identifier
+     * @return whether the transport accepted and the controller recorded the re-submission
+     */
+    public synchronized boolean resendFailedMessage(long eventId) {
+        AprsEvent event = repository.findById(eventId);
+        if (event == null || event.getType() != AprsEvent.MESSAGE_TYPE
+            || event.getDeliveryState() != AprsEvent.DELIVERY_FAILED
+            || event.getMessageIdentifier() == null
+            || !normalizeCallsign(event.getFromCallsign()).equals(callsign)) {
+            return false;
+        }
+        AprsEvent conflicting = repository.findPendingOutgoingEvent(event.getFromCallsign(),
+            event.getToCallsign(), event.getMessageIdentifier());
+        if (conflicting != null && conflicting.getId() != eventId) {
+            return false;
+        }
+        RetryFrame original = loadRetryPacket(event);
+        if (original == null) {
+            return false;
+        }
+        RfTransmission submission = callbacks.submitRf(original.packet.copy(), original.frequencyHz,
+            RfTransmissionPurpose.MANUAL_MESSAGE_RESEND);
+        if (submission == null || submission.getTransmission() == null) {
+            return false;
+        }
+        Transmission transmission = submission.getTransmission();
+        AprsPacket packet = physicalPacket(transmission.packet, AprsSource.TX_RF,
+            transmission.frequencyHz, transmission.rawAx25).toBuilder().eventId(eventId).build();
+        long now = clock.millis();
+        AprsEvent resumed = event.toBuilder().deliveryState(AprsEvent.DELIVERY_PENDING)
+            .firstSeenMs(now).transmitAttempts(1)
+            .nextRetryAtMs(retryDeadline(now, retryPolicy.getMaxRetries() == 0
+                ? FINAL_ACK_GRACE_MS : retryPolicy.getInitialRetryDelayMs()))
+            .packetCount(event.getPacketCount() + 1)
+            .lastSeenMs(Math.max(event.getLastSeenMs(), packet.getTimestampMs())).build();
+        repository.inTransaction(() -> {
+            repository.insert(packet);
+            repository.update(resumed);
+            repository.onEventPersisted(resumed);
+            return null;
+        });
+        updatePendingReliableEvent(resumed);
         return true;
     }
 
