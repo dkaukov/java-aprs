@@ -155,8 +155,9 @@ controller.tick(System.currentTimeMillis());
 `tick()` sends controller-scheduled ACKs one second after a numbered local RF message arrives,
 drives reliable-message retries and final failure handling, and runs optional controller-managed
 beacon cadence. Reliable messages retry after 15, 30, 60, 120, and
-240 seconds, followed by a 30-second final ACK grace period. Pending messages expire 10 minutes
-after their first submission, so an overdue retry is not sent after that point. Applications may instead
+240 seconds. After the final retry, they remain pending for an ACK until the configured absolute
+deadline of `firstSeenMs + messageTimeoutMs` (10 minutes after the first submission by default).
+An overdue retry is not sent after that point. Applications may instead
 schedule position beacons themselves and call `submitPositionBeacon(beacon)`. It builds the
 packet from `BeaconData`, submits it through `submitRf`, and records accepted submissions. Its
 boolean result means the local transport accepted the beacon, not that it was transmitted on air.
@@ -174,8 +175,8 @@ AprsController controller = AprsController.withRetryPolicy(repository, callbacks
 
 The arguments are maximum retries after the initial send, initial retry delay in milliseconds,
 and absolute message lifetime in milliseconds. Retry delays double after accepted transmissions.
-With zero retries, the controller waits only for the final 30-second ACK grace period. The timeout
-can end the sequence before all configured retries run. The default is
+With zero retries, the controller waits for an ACK until `firstSeenMs + messageTimeoutMs`.
+The timeout can end the sequence before all configured retries run. The default is
 `RetryPolicy.DEFAULT` (5 retries, 15 seconds, 10 minutes). Stored retry deadlines remain in effect
 after a restart, so use the same policy when resuming pending messages.
 
