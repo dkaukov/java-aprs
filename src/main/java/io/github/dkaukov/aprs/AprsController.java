@@ -231,7 +231,7 @@ public final class AprsController {
     private final AprsRepository repository;
     private final Callbacks callbacks;
     private final Clock clock;
-    private final RetryPolicy retryPolicy;
+    private RetryPolicy retryPolicy;
     private String callsign = "";
     private String txDestination = "";
     private List<Digipeater> txPath = Collections.emptyList();
@@ -351,6 +351,21 @@ public final class AprsController {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
         nextMessageIdentifier = clock.millis();
+    }
+
+    /**
+     * Changes the retry policy for subsequent sends and retry decisions. Pending events keep
+     * their stored next-retry deadlines; the new policy applies when they are next evaluated.
+     *
+     * @throws NullPointerException if {@code retryPolicy} is {@code null}
+     */
+    public synchronized void setRetryPolicy(RetryPolicy retryPolicy) {
+        this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
+    }
+
+    /** Returns the current immutable retry policy. */
+    public synchronized RetryPolicy getRetryPolicy() {
+        return retryPolicy;
     }
 
     /**
@@ -686,10 +701,12 @@ public final class AprsController {
 
     private void retryOrFail(AprsEvent event, long now) {
         AprsPacket retryPacket = null;
-        if (now >= retryDeadline(event.getFirstSeenMs(), retryPolicy.getMessageTimeoutMs())
-            || event.getTransmitAttempts() - 1 >= retryPolicy.getMaxRetries()) {
+        long deadline = retryDeadline(event.getFirstSeenMs(), retryPolicy.getMessageTimeoutMs());
+        if (now >= deadline) {
             event = event.toBuilder().deliveryState(AprsEvent.DELIVERY_FAILED)
                 .nextRetryAtMs(null).build();
+        } else if (event.getTransmitAttempts() - 1 >= retryPolicy.getMaxRetries()) {
+            event = event.toBuilder().nextRetryAtMs(deadline).build();
         } else {
             RetryFrame original = loadRetryPacket(event);
             if (original == null) {

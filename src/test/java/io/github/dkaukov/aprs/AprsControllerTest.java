@@ -955,6 +955,63 @@ public class AprsControllerTest {
         assertEquals(2, f.callbacks.retryCount);
     }
 
+    @Test public void changingRetryPolicyKeepsPendingDeadlineAndUsesNewDelayAfterRetry() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC),
+            new RetryPolicy(5, 2_000L, 60_000L));
+        APRSPacket frame = outgoingMessage("VK3ME", "VK3ABC", "hello", "7");
+        f.controller.recordOutgoingMessage("VK3ME", "VK3ABC", "hello", "7",
+            144_390_000L, frame, frame.toAX25Frame());
+        AprsEvent event = f.events.records.get(0);
+
+        f.controller.setRetryPolicy(f.controller.getRetryPolicy().toBuilder()
+            .initialRetryDelayMs(5_000L).build());
+        assertEquals(5_000L, f.controller.getRetryPolicy().getInitialRetryDelayMs());
+        assertRetry(f.events.findById(event.getId()), 1, 3_000L);
+        f.controller.tick(2_999L);
+        assertEquals(0, f.callbacks.retryCount);
+        f.controller.tick(3_000L);
+
+        assertRetry(f.events.findById(event.getId()), 2, 13_000L);
+        assertEquals(1, f.callbacks.retryCount);
+    }
+
+    @Test public void disablingRetriesKeepsPendingMessageAcknowledgableUntilTimeout() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC),
+            new RetryPolicy(5, 2_000L, 60_000L));
+        APRSPacket frame = outgoingMessage("VK3ME", "VK3ABC", "hello", "7");
+        f.controller.recordOutgoingMessage("VK3ME", "VK3ABC", "hello", "7",
+            144_390_000L, frame, frame.toAX25Frame());
+        AprsEvent event = f.events.records.get(0);
+
+        f.controller.setRetryPolicy(new RetryPolicy(0, 5_000L, 60_000L));
+        f.controller.tick(2_999L);
+        assertEquals(AprsEvent.DELIVERY_PENDING, f.events.findById(event.getId()).getDeliveryState());
+        f.controller.tick(3_000L);
+
+        assertRetry(f.events.findById(event.getId()), 1, 61_000L);
+        f.controller.tick(20_000L);
+        f.controller.handle(deliveryResponse("VK3ABC", "ack7"));
+        assertEquals(AprsEvent.DELIVERY_DELIVERED,
+            f.events.findById(event.getId()).getDeliveryState());
+        assertEquals(0, f.callbacks.retryCount);
+        Assert.assertThrows(NullPointerException.class, () -> f.controller.setRetryPolicy(null));
+    }
+
+    @Test public void increasingTimeoutExtendsPendingMessageAfterOldDeadlineBecomesDue() {
+        Fixture f = fixture(Clock.systemUTC(), new RetryPolicy(1, 2_000L, 10_000L));
+        f.events.records.add(pendingEvent("VK3ABC", "7", 11_000L, 2)
+            .toBuilder().id(1).firstSeenMs(1_000L).build());
+
+        f.controller.setRetryPolicy(new RetryPolicy(1, 2_000L, 60_000L));
+        f.controller.tick(11_000L);
+        assertEquals(AprsEvent.DELIVERY_PENDING, f.events.findById(1).getDeliveryState());
+        assertRetry(f.events.findById(1), 2, 61_000L);
+        f.controller.tick(61_000L);
+
+        assertEquals(AprsEvent.DELIVERY_FAILED, f.events.findById(1).getDeliveryState());
+        assertEquals(0, f.callbacks.retryCount);
+    }
+
     @Test public void zeroRetriesWaitsUntilMessageTimeoutForAcknowledgement() {
         Fixture f = fixture();
         AprsController controller = AprsController.withRetryPolicy(f.repository, f.callbacks,
