@@ -180,6 +180,19 @@ The timeout can end the sequence before all configured retries run. The default 
 `RetryPolicy.DEFAULT` (5 retries, 15 seconds, 10 minutes). Stored retry deadlines remain in effect
 after a restart, so use the same policy when resuming pending messages.
 
+To update a running controller, copy its current policy and set the changed value:
+
+```java
+controller.setRetryPolicy(controller.getRetryPolicy().toBuilder()
+    .initialRetryDelayMs(30_000L)
+    .build());
+```
+
+The controller does not recalculate or persist existing next-retry deadlines when the policy
+changes. New sends use the new settings. Pending messages keep their scheduled retry time; at the
+next `tick()`, the new attempt limit and timeout apply, and any subsequent retry uses the new delay.
+Reducing the timeout can cause a pending message to expire before its stored retry time.
+
 To stop a particular pending direct message or re-send one already marked failed, use its
 persistent event ID:
 
