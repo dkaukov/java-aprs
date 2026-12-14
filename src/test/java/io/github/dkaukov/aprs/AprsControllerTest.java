@@ -884,7 +884,7 @@ public class AprsControllerTest {
         assertEquals(Long.valueOf(30_000L), event.getNextRetryAtMs());
     }
 
-    @Test public void retrySequenceEndsAfterFinalGracePeriod() {
+    @Test public void retrySequenceEndsAtMessageTimeout() {
         Fixture f = fixture();
         AprsEvent event = pendingEvent("VK3ABC", "7", 0L, 1);
         event = event.toBuilder().id(1).build();
@@ -894,8 +894,10 @@ public class AprsControllerTest {
         f.controller.tick(30_000L); assertRetry(f.events.findById(event.getId()), 3, 90_000L);
         f.controller.tick(90_000L); assertRetry(f.events.findById(event.getId()), 4, 210_000L);
         f.controller.tick(210_000L); assertRetry(f.events.findById(event.getId()), 5, 450_000L);
-        f.controller.tick(450_000L); assertRetry(f.events.findById(event.getId()), 6, 480_000L);
-        f.controller.tick(480_000L);
+        f.controller.tick(450_000L); assertRetry(f.events.findById(event.getId()), 6, 600_000L);
+        f.controller.tick(599_999L);
+        assertEquals(AprsEvent.DELIVERY_PENDING, f.events.findById(event.getId()).getDeliveryState());
+        f.controller.tick(600_000L);
 
         event = f.events.findById(event.getId());
         assertEquals(AprsEvent.DELIVERY_FAILED, event.getDeliveryState());
@@ -918,14 +920,14 @@ public class AprsControllerTest {
         f.controller.tick(3_000L);
         assertRetry(f.events.findById(event.getId()), 2, 7_000L);
         f.controller.tick(7_000L);
-        assertRetry(f.events.findById(event.getId()), 3, 37_000L);
-        f.controller.tick(37_000L);
+        assertRetry(f.events.findById(event.getId()), 3, 61_000L);
+        f.controller.tick(61_000L);
 
         assertEquals(AprsEvent.DELIVERY_FAILED, f.events.findById(event.getId()).getDeliveryState());
         assertEquals(2, f.callbacks.retryCount);
     }
 
-    @Test public void zeroRetriesStillWaitsForFinalAcknowledgement() {
+    @Test public void zeroRetriesWaitsUntilMessageTimeoutForAcknowledgement() {
         Fixture f = fixture();
         AprsController controller = AprsController.withRetryPolicy(f.repository, f.callbacks,
             new RetryPolicy(0, 2_000L, 60_000L));
@@ -933,11 +935,28 @@ public class AprsControllerTest {
         controller.recordOutgoingMessage("VK3ME", "VK3ABC", "hello", "7",
             144_390_000L, frame, frame.toAX25Frame());
         AprsEvent event = f.events.records.get(0);
-        assertRetry(event, 1, event.getFirstSeenMs() + 30_000L);
+        assertRetry(event, 1, event.getFirstSeenMs() + 60_000L);
 
         controller.tick(event.getNextRetryAtMs());
 
         assertEquals(AprsEvent.DELIVERY_FAILED, f.events.findById(event.getId()).getDeliveryState());
+        assertEquals(0, f.callbacks.retryCount);
+    }
+
+    @Test public void zeroRetriesAcceptsAcknowledgementBeforeMessageTimeout() {
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC),
+            new RetryPolicy(0, 2_000L, 60_000L));
+        APRSPacket frame = outgoingMessage("VK3ME", "VK3ABC", "hello", "7");
+        f.controller.recordOutgoingMessage("VK3ME", "VK3ABC", "hello", "7",
+            144_390_000L, frame, frame.toAX25Frame());
+        AprsEvent event = f.events.records.get(0);
+
+        f.controller.tick(60_999L);
+        assertEquals(AprsEvent.DELIVERY_PENDING, f.events.findById(event.getId()).getDeliveryState());
+        f.controller.handle(deliveryResponse("VK3ABC", "ack7"));
+
+        assertEquals(AprsEvent.DELIVERY_DELIVERED,
+            f.events.findById(event.getId()).getDeliveryState());
         assertEquals(0, f.callbacks.retryCount);
     }
 
