@@ -680,6 +680,34 @@ public class AprsControllerTest {
         assertFalse(resumed.resendFailedMessage(original.getId()));
     }
 
+    @Test public void resendWithZeroRetriesWaitsUntilNewMessageTimeout() {
+        RetryPolicy policy = new RetryPolicy(0, 2_000L, 60_000L);
+        Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC), policy);
+        assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
+        AprsEvent original = f.events.records.get(0);
+        f.controller.tick(61_000L);
+        assertEquals(AprsEvent.DELIVERY_FAILED,
+            f.events.findById(original.getId()).getDeliveryState());
+
+        AprsController resumed = new AprsController(f.repository, f.callbacks,
+            Clock.fixed(Instant.ofEpochMilli(70_000L), ZoneOffset.UTC), policy);
+        resumed.setCallsign("VK3ME");
+        assertTrue(resumed.resendFailedMessage(original.getId()));
+        AprsEvent event = f.events.findById(original.getId());
+        assertEquals(AprsEvent.DELIVERY_PENDING, event.getDeliveryState());
+        assertEquals(70_000L, event.getFirstSeenMs());
+        assertRetry(event, 1, 130_000L);
+        assertEquals(2, event.getPacketCount());
+
+        resumed.tick(129_999L);
+        assertEquals(AprsEvent.DELIVERY_PENDING,
+            f.events.findById(original.getId()).getDeliveryState());
+        resumed.tick(130_000L);
+        assertEquals(AprsEvent.DELIVERY_FAILED,
+            f.events.findById(original.getId()).getDeliveryState());
+        assertEquals(2, f.packets.records.size());
+    }
+
     @Test public void refusedResendLeavesFailedMessageUnchanged() {
         Fixture f = fixture(Clock.fixed(Instant.ofEpochMilli(1_000L), ZoneOffset.UTC));
         assertTrue(f.controller.postMessage("VK3ABC", "hello", 144_390_000L));
