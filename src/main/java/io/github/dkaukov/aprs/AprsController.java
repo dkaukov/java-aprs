@@ -701,10 +701,12 @@ public final class AprsController {
 
     private void retryOrFail(AprsEvent event, long now) {
         AprsPacket retryPacket = null;
-        if (now >= retryDeadline(event.getFirstSeenMs(), retryPolicy.getMessageTimeoutMs())
-            || event.getTransmitAttempts() - 1 >= retryPolicy.getMaxRetries()) {
+        long deadline = retryDeadline(event.getFirstSeenMs(), retryPolicy.getMessageTimeoutMs());
+        if (now >= deadline) {
             event = event.toBuilder().deliveryState(AprsEvent.DELIVERY_FAILED)
                 .nextRetryAtMs(null).build();
+        } else if (event.getTransmitAttempts() - 1 >= retryPolicy.getMaxRetries()) {
+            event = event.toBuilder().nextRetryAtMs(deadline).build();
         } else {
             RetryFrame original = loadRetryPacket(event);
             if (original == null) {

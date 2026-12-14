@@ -191,6 +191,8 @@ controller.setRetryPolicy(controller.getRetryPolicy().toBuilder()
 The controller does not recalculate or persist existing next-retry deadlines when the policy
 changes. New sends use the new settings. Pending messages keep their scheduled retry time; at the
 next `tick()`, the new attempt limit and timeout apply, and any subsequent retry uses the new delay.
+If the retry budget is exhausted, the message remains pending until the active timeout; when its
+stored retry time becomes due, the controller schedules that timeout as its next deadline.
 Reducing the timeout can cause a pending message to expire before its stored retry time.
 
 To stop a particular pending direct message or re-send one already marked failed, use its
