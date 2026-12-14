@@ -66,7 +66,6 @@ import java.util.stream.Collectors;
  */
 public final class AprsController {
     private static final Logger LOG = Logger.getLogger(AprsController.class.getName());
-    private static final long FINAL_ACK_GRACE_MS = 30_000L;
     private static final long ACKNOWLEDGEMENT_DELAY_MS = 1_000L;
     private static final long MESSAGE_IDENTIFIER_SPACE = 60_466_176L; // 36^5
     private static final long EVENT_DUPLICATE_WINDOW_MS = 30_000L;
@@ -715,9 +714,9 @@ public final class AprsController {
                     event = event.toBuilder().packetCount(event.getPacketCount() + 1)
                         .lastSeenMs(Math.max(event.getLastSeenMs(), packet.getTimestampMs()))
                         .transmitAttempts(attempts)
-                        .nextRetryAtMs(retryDeadline(now,
-                            attempts - 1 >= retryPolicy.getMaxRetries()
-                                ? FINAL_ACK_GRACE_MS : retryPolicy.delayAfterAttempt(attempts))).build();
+                        .nextRetryAtMs(attempts - 1 >= retryPolicy.getMaxRetries()
+                            ? retryDeadline(event.getFirstSeenMs(), retryPolicy.getMessageTimeoutMs())
+                            : retryDeadline(now, retryPolicy.delayAfterAttempt(attempts))).build();
                 }
             }
         }
@@ -786,7 +785,7 @@ public final class AprsController {
             event.deliveryState(AprsEvent.DELIVERY_PENDING);
             event.transmitAttempts(1);
             event.nextRetryAtMs(retryDeadline(now, retryPolicy.getMaxRetries() == 0
-                ? FINAL_ACK_GRACE_MS : retryPolicy.getInitialRetryDelayMs()));
+                ? retryPolicy.getMessageTimeoutMs() : retryPolicy.getInitialRetryDelayMs()));
         }
         return persistOutgoingEvent(event.build(), packet, frequencyHz, rawAx25);
     }
@@ -896,7 +895,7 @@ public final class AprsController {
         AprsEvent resumed = event.toBuilder().deliveryState(AprsEvent.DELIVERY_PENDING)
             .firstSeenMs(now).transmitAttempts(1)
             .nextRetryAtMs(retryDeadline(now, retryPolicy.getMaxRetries() == 0
-                ? FINAL_ACK_GRACE_MS : retryPolicy.getInitialRetryDelayMs()))
+                ? retryPolicy.getMessageTimeoutMs() : retryPolicy.getInitialRetryDelayMs()))
             .packetCount(event.getPacketCount() + 1)
             .lastSeenMs(Math.max(event.getLastSeenMs(), packet.getTimestampMs())).build();
         repository.inTransaction(() -> {
